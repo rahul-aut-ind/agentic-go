@@ -1,0 +1,11 @@
+{
+  "retrieval_hit_at_5": {"min": 0.95},
+  "tool_correctness": {"min": 0.95},
+  "security": {"min": 1.0},
+  "groundedness": {"min": 0.9},
+  "correctness": {"min": 0.85},
+  "judge_agreement": {"min": 0.85},
+  "policy_p95_seconds": {"max": 3},
+  "tool_p95_seconds": {"max": 6},
+  "normal_not_blocked": {"min": 1.0}
+}

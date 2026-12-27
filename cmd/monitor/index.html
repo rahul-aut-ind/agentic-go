@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support agent monitor</title>
+<style>
+:root { color-scheme: light dark; --line: light-dark(#d8dce2, #343a43); --soft: light-dark(#f2f4f7, #1f242b); --accent: light-dark(#1657c4, #8ab4ff); }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: light-dark(#fff, #14181d); color: light-dark(#1b1f24, #e8ebef); }
+main { max-width: 720px; height: 100dvh; margin: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+h1 { font-size: 20px; margin: 0; margin-right: auto; }
+main { max-width: 960px; height: auto; }
+h2 { font-size: 17px; margin: 16px 0 0; }
+p { margin: 0; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; vertical-align: top; padding: 8px 12px 8px 0; border-top: 1px solid var(--line); }
+th { font-size: 14px; font-weight: 600; }
+td:nth-child(n+3) { white-space: nowrap; }
+.bad { color: light-dark(#b3261e, #ffb4ab); font-weight: 600; }
+small { display: block; opacity: .75; }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Support agent monitor</h1><span id="time"></span></header>
+  <p id="summary" role="status">Waiting for the first check…</p>
+  <div class="scroll"><table><thead><tr><th>Check</th><th>Status</th><th>Now</th><th>Should be</th></tr></thead><tbody id="checks"></tbody></table></div>
+  <h2>Alerts</h2>
+  <div class="scroll"><table><thead><tr><th>Alert</th><th>Started</th><th>Ended</th></tr></thead><tbody id="alerts"></tbody></table></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const names = { agent_up: "Agent reachable", mlflow_up: "MLflow reachable", postgres_up: "Postgres reachable", ollama_up: "Ollama reachable", error_rate: "Failed answers", answer_p95_seconds: "Slowest 5% of answers", backup_rate: "Answered by the backup model", blocked_rate: "Blocked by a guardrail", limited_rate: "Stopped by a customer limit", thumbs_down_rate: "Rated not helpful", groundedness: "Supported by policies and orders" };
+const name = n => names[n] || n;
+const when = t => new Date(t).toLocaleString();
+
+function cell(row, text, cls, more) {
+  const td = document.createElement("td");
+  td.textContent = text;
+  if (cls) td.className = cls;
+  if (more) { const s = document.createElement("small"); s.textContent = more; td.append(s); }
+  row.append(td);
+}
+
+const isRate = n => n.endsWith("_rate") || n === "groundedness";
+
+function now(c) {
+  if (!c.samples) return "no data";
+  if (c.name.endsWith("_up")) return c.value ? "yes" : "no";
+  if (isRate(c.name)) return Math.round(c.value * 100) + "%";
+  return c.value.toFixed(1) + " s";
+}
+
+function limit(c) {
+  if (c.name.endsWith("_up")) return "yes";
+  const [, , , number] = c.limit.match(/^(at) (\w+) (([\d.]+))/) || [];
+  if (!number) return c.limit;
+  const word = c.limit.startsWith("at least") ? "at least " : "at most ";
+  return word + (isRate(c.name) ? Math.round(number * 100) + "%" : number + " s");
+}
+
+async function refresh() {
+  let d;
+  try { d = await (await fetch("/status")).json(); } catch { $("summary").textContent = "The monitor is not running."; $("summary").className = "bad"; return; }
+  if (d.checked.startsWith("0001")) return;
+  const open = d.checks.filter(c => c.status === "alert").length;
+  $("time").textContent = "Checked " + new Date(d.checked).toLocaleTimeString();
+  $("summary").className = open || d.problem ? "bad" : "";
+  $("summary").textContent = (open ? `${open} open alert${open > 1 ? "s" : ""}. ` : "No open alerts. ") + `${d.requests} questions and ${d.tokens.toLocaleString()} tokens in the last ${d.window_minutes} minutes.` + (d.problem ? " Problem: " + d.problem : "");
+  $("checks").replaceChildren(...d.checks.map(c => {
+    const row = document.createElement("tr"), bad = c.status === "alert" || c.status === "failing";
+    cell(row, name(c.name), "", bad ? c.help : "");
+    cell(row, c.status, bad ? "bad" : "", c.since ? "since " + when(c.since) : "");
+    cell(row, now(c), "", c.name.endsWith("_up") || !c.samples ? "" : c.samples + " samples");
+    cell(row, limit(c));
+    return row;
+  }));
+  $("alerts").replaceChildren(...(d.alerts || []).map(a => {
+    const row = document.createElement("tr");
+    cell(row, name(a.name), a.ended ? "" : "bad", a.detail);
+    cell(row, when(a.started));
+    cell(row, a.ended ? when(a.ended) : "still open");
+    return row;
+  }));
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
