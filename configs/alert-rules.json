@@ -1,0 +1,19 @@
+{
+  "interval_seconds": 30,
+  "window_minutes": 15,
+  "checks_before_alert": 2,
+  "judged_per_check": 2,
+  "rules": {
+    "agent_up": {"min": 1, "help": "Start the agent with make run-support-agent."},
+    "mlflow_up": {"min": 1, "help": "Start the containers with make start-infrastructure. Without MLflow, the numbers from traces are missing."},
+    "postgres_up": {"min": 1, "help": "Start the containers with make start-infrastructure."},
+    "ollama_up": {"min": 1, "help": "Start Ollama, or set OLLAMA_BACKUP_ENABLED to false. Only checked while it is true."},
+    "error_rate": {"max": 0.05, "samples": 5, "help": "Customers get the message that the agent cannot answer. Filter MLflow by outcome = error."},
+    "answer_p95_seconds": {"max": 10, "samples": 5, "help": "Answers are slow. Look for failed Gemini calls in the slowest traces."},
+    "backup_rate": {"max": 0.2, "samples": 5, "help": "Gemini and Cloudflare both fail, so the local model answers. Check the daily quotas and the errors in the traces."},
+    "blocked_rate": {"max": 0.3, "samples": 10, "help": "Many messages or answers are blocked. Filter MLflow by outcome = blocked."},
+    "limited_rate": {"max": 0.3, "samples": 10, "help": "Many messages hit a customer limit. Someone is flooding the chat, or the limit is too low."},
+    "thumbs_down_rate": {"max": 0.3, "samples": 3, "help": "Customers rate answers as not helpful. Read the rated traces."},
+    "groundedness": {"min": 0.8, "samples": 5, "help": "Policies and order data often do not support the answers. Look for live_groundedness = false."}
+  }
+}

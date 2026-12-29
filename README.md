@@ -1,21 +1,87 @@
-# genkit-go
-Agentic patterns with genkit for go
+# A dependable support agent in Go
 
-Change the below parameters in the model for customized results from supported models.
+This repository shows how to build an AI agent that could run in production: what can go wrong, which guards prevent it, and how to prove that they work. The example is a customer support agent for an invented online shop, built with [Genkit for Go](https://genkit.dev/docs/get-started/?lang=go). All customers, orders and policies are invented.
 
-Temperature
+| What can go wrong | What this agent does | Where |
+|---|---|---|
+| The model invents an answer | Answers only from policy PDFs and order data, and checks every model answer before it is shown | `internal/domain/guardrail`, `internal/app/supportagent` |
+| A customer manipulates the agent | Pattern rules and a decision model stop the message | `internal/domain/guardrail` |
+| A customer sees someone else's data | The model never sees or chooses a customer ID. The server adds it | `internal/app/supportagent/tools.go` |
+| The model gives money away | It can only prepare a refund. The customer confirms, and staff approve large ones | `internal/app/shop` |
+| The model provider is slow or down | Gemini, then Cloudflare Workers AI, then a local model if switched on, then a polite message | `internal/adapter/llm` |
+| One customer floods the agent | Limits for requests per minute and tokens per day | `internal/app/supportagent/chat.go` |
+| Simple questions cost time and money | Fixed rules and a cache answer them without a model | `internal/domain/messagerouting`, `internal/domain/answercache` |
+| Nobody knows why it answered that way | Every step of every answer is a trace in MLflow | `internal/platform/telemetry` |
+| A change makes it worse | 50 test conversations with quality targets | `tools/evaluate-agent` |
+| It breaks at night | A monitor with alerts | `cmd/support-agent-monitor` |
 
-LLMs are fundamentally token-predicting machines. For a given sequence of tokens (such as the prompt) an LLM predicts, for each token in its vocabulary, the likelihood that the token comes next in the sequence. The temperature is a scaling factor by which these predictions are divided before being normalized to a probability between 0 and 1.
+All decisions, measurements and limits are in the [handbook](docs/support-agent-handbook.md).
 
-Low temperature values—between 0.0 and 1.0—amplify the difference in likelihoods between tokens, with the result that the model will be even less likely to produce a token it already evaluated to be unlikely. This is often perceived as output that is less creative. Although 0.0 is technically not a valid value, many models treat it as indicating that the model should behave deterministically, and to only consider the single most likely token.
+## Start
 
-High temperature values—those greater than 1.0—compress the differences in likelihoods between tokens, with the result that the model becomes more likely to produce tokens it had previously evaluated to be unlikely. This is often perceived as output that is more creative. Some model APIs impose a maximum temperature, often 2.0.
+You need Go, Docker, a Gemini API key and a Cloudflare account with a Workers AI token. [Ollama](https://ollama.com) is optional.
 
-TopP
+```
+cp .env.example .env
+make start-infrastructure
+make reset-demo-data
+make index-knowledge-documents
+make run-support-agent
+```
 
-Top-p is a value between 0.0 and 1.0 that controls the number of possible tokens you want the model to consider, by specifying the cumulative probability of the tokens. For example, a value of 1.0 means to consider every possible token (but still take into account the probability of each token). A value of 0.4 means to only consider the most likely tokens, whose probabilities add up to 0.4, and to exclude the remaining tokens from consideration.
+- Chat: http://localhost:8080
+- Support team page: http://localhost:8080/support
+- MLflow: http://localhost:5001
 
-TopK
+## Settings
 
-Top-k is an integer value that also controls the number of possible tokens you want the model to consider, but this time by explicitly specifying the maximum number of tokens. Specifying a value of 1 means that the model should behave deterministically.
+All settings are in `.env`. There are no defaults in the code: if one is missing, the program stops and names it. `.env.example` lists all of them.
 
+- `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AUTH_TOKEN` are for the fallback models and the judge. The three `FALLBACK_*_MODEL` settings may be empty. Without Cloudflare, `EVALUATION_JUDGE_MODEL` must be an Ollama model.
+- `OLLAMA_BACKUP_ENABLED=true` adds the local `BACKUP_MODEL` after the cloud models. Get it first with `ollama pull`. The one in `.env.example` needs about 25 GB of memory. With `false`, Ollama is never called.
+- `EVALUATION_JUDGE_MODEL` only grades answers. A name starting with `@cf/` runs at Cloudflare, any other name in Ollama.
+
+Limits for quality and alerts are in `configs/`.
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `make start-infrastructure`, `make stop-infrastructure` | Starts and stops Postgres and MLflow |
+| `make delete-all-local-data` | Deletes both databases and all MLflow traces and evaluation runs |
+| `make reset-demo-data` | Deletes all conversations and refunds, and restores the demo customers and orders |
+| `make index-knowledge-documents` | Reads the PDFs in `knowledge-base/` and makes them searchable |
+| `make run-support-agent` | Starts the agent |
+| `make run-support-agent-monitor` | Watches the agent, page on http://localhost:8090 |
+| `make evaluate-agent`, `make evaluate-agent-quick` | Resets the demo data, holds the test conversations and grades the answers |
+| `make label-answers`, `make check-judge` | Checks whether the grading itself can be trusted |
+| `make check-guardrails`, `check-message-routing`, `check-answer-cache`, `check-decision-models` | Checks one part of the agent |
+| `make compare-knowledge-search` | Compares ways of searching the PDFs |
+| `make load-test-agent` | Many customers at once, without using model quota |
+| `make lint-and-test` | Checks the code |
+
+## Structure
+
+```
+cmd/                          programs that run in production
+  support-agent/                answers customers, chat page and staff page
+  support-agent-monitor/        measures the running agent and raises alerts
+  index-knowledge-documents/    turns the PDFs into searchable passages
+tools/                        programs only developers run
+  evaluate-agent/               test conversations and checks
+  load-test-agent/              many customers at once
+  reset-demo-data/              demo customers and orders
+internal/
+  domain/                     types and rules, no outside dependency
+  app/                        what the system does, step by step
+  adapter/                    one package per outside system
+  platform/                   technical helpers, useful in any project
+configs/                      quality targets and alert rules
+knowledge-base/               the policy PDFs
+evaluation/                   test cases and results
+deploy/                       containers
+docs/                         the handbook
+archive/                      older Genkit experiments, a separate module
+```
+
+`domain` imports nothing from the other folders. `app` imports `domain` and `platform`, and describes what it needs as interfaces. `adapter` fulfils them. The handbook explains [where a new file goes](docs/support-agent-handbook.md#folders-what-belongs-where-and-why).

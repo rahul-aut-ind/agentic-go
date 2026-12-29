@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BlipKart support</title>
+<style>
+:root { color-scheme: light dark; --line: light-dark(#d8dce2, #343a43); --soft: light-dark(#f2f4f7, #1f242b); --accent: light-dark(#1657c4, #8ab4ff); }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: light-dark(#fff, #14181d); color: light-dark(#1b1f24, #e8ebef); }
+main { max-width: 720px; height: 100dvh; margin: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+h1 { font-size: 20px; margin: 0; margin-right: auto; }
+#log { flex: 1; overflow-y: auto; border-block: 1px solid var(--line); padding: 16px 0; }
+.msg { margin: 0 0 16px; max-width: 88%; overflow-wrap: anywhere; }
+.msg p { margin: 0; white-space: pre-wrap; }
+.user { margin-left: auto; width: fit-content; background: var(--soft); border-radius: 12px; padding: 8px 14px; }
+.busy p { opacity: .7; }
+.team { border-left: 3px solid var(--accent); padding-left: 12px; }
+.meta { font-size: 14px; margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.meta ol { flex-basis: 100%; margin: 0; padding: 0; list-style: none; opacity: .8; }
+.refund { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+form { display: flex; gap: 8px; }
+input { flex: 1; min-width: 0; }
+input, select, button { font: inherit; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
+option { color: initial; }
+button { cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+button.main { background: var(--accent); border-color: var(--accent); color: light-dark(#fff, #10141a); }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>BlipKart support</h1>
+    <label>Logged in as <select id="customer"></select></label>
+    <button id="reset" type="button">New chat</button>
+  </header>
+  <div id="log" role="log" aria-live="polite"></div>
+  <form id="form">
+    <input id="message" aria-label="Your message" placeholder="Ask about an order or a policy" autocomplete="off" maxlength="2000" required>
+    <button class="main" id="send">Send</button>
+  </form>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let token = "", session = "", timer = 0, seen = new Set();
+
+function el(tag, text, parent, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  if (parent) parent.append(e);
+  return e;
+}
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token }, body: JSON.stringify(body || {}) });
+  if (r.status === 401 && path !== "/login") { await login(); throw new Error("Your login had expired. Please try again."); }
+  const text = await r.text();
+  const isJSON = (r.headers.get("Content-Type") || "").includes("json");
+  if (!r.ok && !isJSON) throw new Error(text.trim());
+  return isJSON ? { ...JSON.parse(text), failed: !r.ok } : null;
+}
+
+async function ask(body, onProgress) {
+  const r = await fetch("/chat", { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/x-ndjson", Authorization: "Bearer " + token }, body: JSON.stringify(body) });
+  if (r.status === 401) { await login(); throw new Error("Your login had expired. Please try again."); }
+  if (!r.ok) throw new Error((await r.text()).trim());
+  const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "", result = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const lines = (buffer + value).split("\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      const event = JSON.parse(line);
+      if (event.progress) onProgress(event.progress);
+      if (event.response) result = { ...event.response, failed: event.failed };
+    }
+  }
+  if (!result) throw new Error("The connection was interrupted. Please try again.");
+  return result;
+}
+
+async function login() {
+  token = (await post("/login", { customer_id: $("customer").value })).token;
+}
+
+async function newChat() {
+  session = crypto.randomUUID();
+  clearTimeout(timer);
+  seen = new Set();
+  $("log").replaceChildren();
+  try { await login(); } catch (e) { show("bot", e.message); }
+  $("message").focus();
+}
+
+function show(kind, text) {
+  const box = el("div", "", $("log"), "msg " + kind);
+  el("p", text, box);
+  box.scrollIntoView({ block: "end" });
+  return box;
+}
+
+function showRefund(box, refund) {
+  const row = el("div", "", box, "refund");
+  const amount = (refund.amount_cents / 100).toFixed(2);
+  const label = el("span", `Refund ${amount} euros for order ${refund.order_id}?`, row);
+  const buttons = [["Confirm refund", "confirm", "main"], ["Cancel", "cancel", ""]].map(([name, action, cls]) => {
+    const b = el("button", name, row, cls);
+    b.type = "button";
+    b.onclick = async () => {
+      buttons.forEach(x => x.disabled = true);
+      try {
+        const done = await post(`/refunds/${refund.id}/${action}`);
+        if (done.status === "awaiting_approval") { label.textContent = `Refund of ${amount} euros for order ${refund.order_id} was sent to our support team. The answer will appear here.`; watch(); }
+        else label.textContent = action === "confirm" ? `Refund of ${amount} euros confirmed for order ${refund.order_id}.` : "Refund cancelled.";
+        buttons.forEach(x => x.remove());
+      } catch (e) {
+        label.textContent = e.message === "not found" ? "This refund was already handled." : e.message;
+        buttons.forEach(x => x.disabled = false);
+      }
+    };
+    return b;
+  });
+}
+
+async function watch() {
+  clearTimeout(timer);
+  const current = session;
+  let open = 1;
+  try {
+    const r = await fetch("/updates?session_id=" + current, { headers: { Authorization: "Bearer " + token } });
+    if (r.ok) {
+      const d = await r.json();
+      if (current !== session) return;
+      open = d.open;
+      d.replies.filter(x => !seen.has(x.id)).forEach(x => { seen.add(x.id); show("bot team", x.reply); });
+    }
+  } catch { open = 1; }
+  if (open && current === session) timer = setTimeout(watch, 5000);
+}
+
+function showMeta(box, d) {
+  const meta = el("div", "", box, "meta");
+  if (d.sources.length) {
+    const list = el("ol", "", meta);
+    d.sources.forEach(s => el("li", `[${s.number}] ${s.title}, ${s.section}`, list));
+  }
+  if (d.route === "cache") el("span", "Answered from the cache", meta);
+  else if (d.route && d.route !== "model") el("span", "Answered by a rule, without AI", meta);
+  if ((d.model || "").startsWith("ollama/")) el("span", "Answered by the backup model", meta);
+  if (d.ticket) el("span", `Ticket ${d.ticket} is open`, meta);
+  if (d.limit) el("span", "Limit reached", meta);
+  const votes = d.failed || d.limit ? [] : [["👍", "Helpful", true], ["👎", "Not helpful", false]].map(([icon, name, helpful]) => {
+    const b = el("button", icon, meta);
+    b.type = "button";
+    b.title = name;
+    b.setAttribute("aria-label", name);
+    b.onclick = async () => {
+      votes.forEach(x => x.disabled = true);
+      try { await post("/feedback", { trace_id: d.trace_id, helpful }); el("span", "Thank you", meta); }
+      catch (e) { el("span", e.message, meta); }
+    };
+    return b;
+  });
+  const a = el("a", "View trace", meta);
+  a.href = d.trace_url;
+  a.target = "_blank";
+  a.rel = "noopener";
+}
+
+$("form").onsubmit = async event => {
+  event.preventDefault();
+  const message = $("message").value.trim();
+  if (!message) return;
+  $("message").value = "";
+  $("send").disabled = $("customer").disabled = $("reset").disabled = true;
+  show("user", message);
+  const box = show("bot", "Checking your message…");
+  box.classList.add("busy");
+  try {
+    const d = await ask({ message, session_id: session }, step => { box.firstChild.textContent = step + "…"; });
+    box.firstChild.textContent = d.answer;
+    if (d.refund) showRefund(box, d.refund);
+    if (d.ticket) watch();
+    showMeta(box, d);
+  } catch (e) {
+    box.firstChild.textContent = e.message;
+  }
+  box.classList.remove("busy");
+  box.scrollIntoView({ block: "end" });
+  $("send").disabled = $("customer").disabled = $("reset").disabled = false;
+  $("message").focus();
+};
+
+$("customer").onchange = newChat;
+$("reset").onclick = newChat;
+
+(async () => {
+  const customers = await (await fetch("/customers")).json();
+  customers.forEach(c => { el("option", c.name + (c.plus ? " (Plus)" : ""), $("customer")).value = c.id; });
+  await newChat();
+})();
+</script>
+</body>
+</html>
