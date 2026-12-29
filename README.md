@@ -1,6 +1,11 @@
 # A dependable support agent in Go
 
+[![CodeQL](https://github.com/rahul-aut-ind/agentic-go/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/rahul-aut-ind/agentic-go/actions/workflows/github-code-scanning/codeql)
+
 This repository shows how to build an AI agent that could run in production: what can go wrong, which guards prevent it, and how to prove that they work. The example is a customer support agent for an invented online shop, built with [Genkit for Go](https://genkit.dev/docs/get-started/?lang=go). All customers, orders and policies are invented.
+
+
+### [Flow Diagram](https://rahul-aut-ind.github.io/agentic-go/)
 
 | What can go wrong | What this agent does | Where |
 |---|---|---|
