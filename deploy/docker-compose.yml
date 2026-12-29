@@ -5,13 +5,13 @@ services:
     image: pgvector/pgvector:pg17
     environment:
       POSTGRES_USER: agent
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
       POSTGRES_DB: shop
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres:/var/lib/postgresql/data
-      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./create-databases.sql:/docker-entrypoint-initdb.d/create-databases.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U agent -d mlflow"]
       interval: 3s
@@ -27,7 +27,7 @@ services:
       - mlflow
       - server
       - --backend-store-uri
-      - postgresql+psycopg2://agent:${POSTGRES_PASSWORD:-local}@postgres:5432/mlflow
+      - postgresql+psycopg2://agent:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/mlflow
       - --artifacts-destination
       - /artifacts
       - --serve-artifacts

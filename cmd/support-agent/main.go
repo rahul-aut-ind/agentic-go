@@ -3,77 +3,85 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"github.com/rahul-aut-ind/genkit-go/pkg/auth"
-	"github.com/rahul-aut-ind/genkit-go/pkg/config"
-	"github.com/rahul-aut-ind/genkit-go/pkg/logger"
-	"github.com/rahul-aut-ind/genkit-go/pkg/mlflow"
-	"github.com/rahul-aut-ind/genkit-go/pkg/telemetry"
-	"github.com/rahul-aut-ind/genkit-go/services/knowledgeservice"
-	"github.com/rahul-aut-ind/genkit-go/services/shopservice"
-	"github.com/rahul-aut-ind/genkit-go/services/supportagentservice"
+	"github.com/rahul-aut-ind/genkit-go/internal/adapter/httpserver"
+	"github.com/rahul-aut-ind/genkit-go/internal/adapter/llm"
+	"github.com/rahul-aut-ind/genkit-go/internal/adapter/mlflow"
+	"github.com/rahul-aut-ind/genkit-go/internal/adapter/postgres"
+	"github.com/rahul-aut-ind/genkit-go/internal/app/knowledgebase"
+	"github.com/rahul-aut-ind/genkit-go/internal/app/shop"
+	"github.com/rahul-aut-ind/genkit-go/internal/app/supportagent"
+	"github.com/rahul-aut-ind/genkit-go/internal/platform/auth"
+	"github.com/rahul-aut-ind/genkit-go/internal/platform/config"
+	"github.com/rahul-aut-ind/genkit-go/internal/platform/logger"
+	"github.com/rahul-aut-ind/genkit-go/internal/platform/telemetry"
 )
 
+const flushTimeout = 10 * time.Second
+
 func main() {
-	env := config.NewConfig()
 	log := logger.New()
-	if err := run(env, log); err != nil {
+	if err := run(log); err != nil {
 		log.Fatalf("support agent stopped: %v", err)
 	}
 }
 
-func run(env *config.Config, log *logger.Logger) error {
+func run(log *logger.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	flow := mlflow.NewClient(env.MLflowURL)
-	experimentID, err := flow.ExperimentID(ctx, env.MLflowExperiment)
+	flow, err := mlflow.Open(ctx, cfg.MLflowURL, cfg.MLflowExperiment)
 	if err != nil {
 		return err
 	}
-	provider, err := telemetry.Setup(ctx, env.MLflowURL, experimentID)
+	traces, err := telemetry.StartTracing(ctx, cfg.MLflowURL, flow.ExperimentID())
 	if err != nil {
 		return err
 	}
-	knowledge, err := knowledgeservice.NewClient(ctx, env)
+	db, err := postgres.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return err
 	}
-	defer knowledge.Close()
-	shop, err := shopservice.NewClient(ctx, env)
+	defer db.Close()
+	customers, err := db.Customers(ctx)
 	if err != nil {
 		return err
 	}
-	defer shop.Close()
-	if _, err = shop.Customers(ctx); err != nil {
-		return fmt.Errorf("%w, run make seed first", err)
+	if len(customers) == 0 {
+		return errors.New("the shop has no customers yet, run make reset-demo-data first")
 	}
 
-	h := &handler{
-		service:      supportagentservice.NewClient(ctx, env, knowledge, shop),
-		shop:         shop,
-		knowledge:    knowledge,
-		mlflow:       flow,
-		traces:       provider,
-		signer:       auth.NewSigner(env.AuthSecret),
-		experimentID: experimentID,
-		log:          log,
+	handler := &httpserver.Handler{
+		Support: supportagent.New(&supportagent.Options{
+			Model:                  llm.New(ctx, cfg),
+			DecisionModels:         llm.DecisionModels(cfg),
+			Knowledge:              knowledgebase.New(db, llm.EmbeddingModels(cfg)...),
+			Cache:                  db,
+			Shop:                   shop.New(db, cfg.AutomaticRefundLimitEuros),
+			Store:                  db,
+			Usage:                  db,
+			Assessor:               flow,
+			InjectionBlockScore:    cfg.InjectionBlockScore,
+			GroundednessBlockScore: cfg.GroundednessBlockScore,
+			RequestsPerMinute:      cfg.UserRequestsPerMinute,
+			TokensPerDay:           cfg.UserTokensPerDay,
+		}),
+		Store:    db,
+		Signer:   auth.NewSigner(cfg.AuthSecret),
+		Log:      log,
+		TraceURL: flow.TraceURL,
+		Flush:    traces.ForceFlush,
 	}
-	server := &http.Server{Addr: env.Addr, Handler: h.routes(), ReadHeaderTimeout: 5 * time.Second}
-	stopped := make(chan error, 1)
-	go func() { stopped <- server.ListenAndServe() }()
-	log.Infof("listening on http://%s, traces in MLflow experiment %s", env.Addr, experimentID)
-
-	select {
-	case err = <-stopped:
-	case <-ctx.Done():
-	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	log.Infof("listening on http://%s, traces in MLflow experiment %s", cfg.AgentAddr, cfg.MLflowExperiment)
+	err = httpserver.Serve(ctx, cfg.AgentAddr, handler.Routes())
+	limited, cancel := context.WithTimeout(context.Background(), flushTimeout)
 	defer cancel()
-	return errors.Join(err, server.Shutdown(shutdownCtx), provider.Shutdown(shutdownCtx))
+	return errors.Join(err, traces.Shutdown(limited))
 }

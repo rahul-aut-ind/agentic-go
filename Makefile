@@ -1,9 +1,10 @@
-run-local:
-	go run cmd/service-genkit/main.go	
+.PHONY: lint test lint-and-test \
+	start-infrastructure stop-infrastructure delete-all-local-data reset-demo-data index-knowledge-documents \
+	run-support-agent run-support-agent-monitor load-test-agent \
+	evaluate-agent evaluate-agent-quick label-answers compare-knowledge-search \
+	check-judge check-guardrails check-decision-models check-message-routing check-answer-cache
 
-local-run: run-local
-
-sanitize: lint test
+COMPOSE = docker compose --env-file .env -f deploy/docker-compose.yml
 
 lint:
 	golangci-lint run --timeout=2m
@@ -11,50 +12,37 @@ lint:
 test:
 	go test ./... -v
 
-run-agent:
+lint-and-test: lint test
+
+start-infrastructure:
+	$(COMPOSE) up -d --wait
+
+stop-infrastructure:
+	$(COMPOSE) down
+
+delete-all-local-data:
+	$(COMPOSE) down --volumes
+
+reset-demo-data:
+	go run ./tools/reset-demo-data
+
+index-knowledge-documents:
+	go run ./cmd/index-knowledge-documents
+
+run-support-agent:
 	go run ./cmd/support-agent
 
-ingest:
-	go run ./cmd/ingest
+run-support-agent-monitor:
+	go run ./cmd/support-agent-monitor
 
-seed:
-	go run ./cmd/seed
+load-test-agent:
+	go run ./tools/load-test-agent
 
-monitor:
-	go run ./cmd/monitor
+evaluate-agent:
+	go run ./tools/evaluate-agent run
 
-load-test:
-	go run ./cmd/loadtest
+evaluate-agent-quick:
+	go run ./tools/evaluate-agent run -quick
 
-eval:
-	go run ./cmd/evals run
-
-eval-quick:
-	go run ./cmd/evals run -quick
-
-eval-label:
-	go run ./cmd/evals label
-
-eval-judge:
-	go run ./cmd/evals judge
-
-eval-guardrails:
-	go run ./cmd/evals guardrails
-
-eval-decisions:
-	go run ./cmd/evals decisions
-
-eval-routing:
-	go run ./cmd/evals routing
-
-eval-cache:
-	go run ./cmd/evals cache
-
-eval-retrieval:
-	go run ./cmd/evals retrieval
-
-up:
-	docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait
-
-down:
-	docker compose --env-file .env -f deploy/docker-compose.yml down
+label-answers check-judge check-guardrails check-decision-models check-message-routing check-answer-cache compare-knowledge-search:
+	go run ./tools/evaluate-agent $@

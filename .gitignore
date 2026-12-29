@@ -33,4 +33,4 @@ go.work.sum
 
 .DS_Store
 
-evals/results/
+evaluation/results/
