@@ -5,7 +5,7 @@ go 1.26.7
 require (
 	github.com/firebase/genkit/go v1.15.0
 	github.com/joho/godotenv v1.5.1
-	go.uber.org/zap v1.27.1
+	go.uber.org/zap v1.28.0
 	golang.org/x/sync v0.25.0
 	google.golang.org/genai v1.79.1
 )
