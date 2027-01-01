@@ -5,7 +5,7 @@ go 1.26.7
 require (
 	github.com/firebase/genkit/go v1.15.0
 	github.com/google/uuid v1.6.0
-	github.com/jackc/pgx/v5 v5.14.0
+	github.com/jackc/pgx/v5 v5.14.1
 	github.com/joho/godotenv v1.5.1
 	github.com/klippa-app/go-pdfium v1.22.0
 	github.com/openai/openai-go v1.12.0
